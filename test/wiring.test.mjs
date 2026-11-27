@@ -24,10 +24,22 @@ const { defaults } = await import('../lib/config.js')
 /** 测试里直接用解包后的配置（宿主给的是 volatile 引用，apply 内部自己解包） */
 const plain = (overrides = {}) => ({ ...defaults(), ...overrides })
 
+/** 轮询直到 predicate 成立（默认 5s 上限）：CI 比本机慢得多，固定睡眠必然抖动 */
+async function until(predicate, what, timeoutMs = 5000) {
+  const deadline = Date.now() + timeoutMs
+  for (;;) {
+    if (await predicate()) return
+    if (Date.now() > deadline) throw new Error(`等待超时：${what}`)
+    await new Promise(resolve => setTimeout(resolve, 20))
+  }
+}
+
 /** 所有创建过的 ctx：用例结束统一回收，避免 sidecar 的轮询定时器把进程挂住 */
 const CONTEXTS = []
 after(async () => {
-  for (const ctx of CONTEXTS.reverse()) await ctx.__dispose()
+  // 倒序回收，但不要原地反转 CONTEXTS —— 用例自己可能已经 dispose 过，
+  // 原地反转会让后续用例按错误顺序遍历同一个数组。
+  for (const ctx of [...CONTEXTS].reverse()) await ctx.__dispose()
 })
 
 /** 最小 cordis ctx：effect / inject / on / logger / webServer */
@@ -68,8 +80,10 @@ function makeCtx(services, routes = []) {
   ctx.__dispose = async () => {
     if (disposed) return
     disposed = true
-    for (const { dispose } of effects.reverse()) {
-      if (typeof dispose === 'function') await dispose()
+    for (const { dispose } of [...effects].reverse()) {
+      if (typeof dispose !== 'function') continue
+      // 清理必须尽力而为：一个 effect 抛错不能让后面的（尤其 sidecar 停止）漏掉。
+      try { await dispose() } catch { /* ignore */ }
     }
   }
   CONTEXTS.push(ctx)
@@ -168,8 +182,8 @@ test('服务就绪后会 spawn sidecar，并把凭据通过 stdin 传入而非 a
   const ctx = makeCtx({ subprocess, credentials }, routes)
   const plugin = apply(ctx, plain({ hostname: 'dsh-test' }))
   ctx.__activate()
-  // 等待首轮 async start()
-  await new Promise(resolve => setTimeout(resolve, 250))
+  // 等到首轮 async start() 真正 spawn 出进程（不猜时长）
+  await until(() => subprocess.spawned.length > 0, 'sidecar 被 spawn')
   const probe = await plugin.status()
   assert.equal(subprocess.spawned.length, 1, 'phase=' + probe.phase + ' message=' + probe.message)
   const { spec } = subprocess.spawned[0]
@@ -204,8 +218,7 @@ test('认证 Provider 只认签名头，且共享同一个 owner Peer', async ()
   }, routes)
   apply(ctx, plain({ accessMode: 'allowlist', allowedLogins: ['me@example.com'] }))
   ctx.__activate()
-  await new Promise(resolve => setTimeout(resolve, 250))
-  assert.equal(authentication.providers.length, 1)
+  await until(() => authentication.providers.length === 1, '认证 Provider 注册完成')
 
   const { createHmac } = await import('node:crypto')
   const secret = credentials.records.get('tailscale/proxy-secret').key
@@ -269,12 +282,12 @@ test('sidecar 的 Running / NeedsLogin 状态大小写不影响判定', async ()
   const ctx = makeCtx({ subprocess, credentials }, routes)
   const plugin = apply(ctx, plain())
   ctx.__activate()
-  await new Promise(resolve => setTimeout(resolve, 250))
+  await until(() => subprocess.spawned.length > 0, 'sidecar 被 spawn')
   const handle = subprocess.spawned[0].handle
 
   // ready 之后 phase 必须是 running
   handle.emit(JSON.stringify({ type: 'ready', state: 'running', fqdn: 'dsh.example.ts.net', url: 'https://dsh.example.ts.net', version: '0.1.0' }))
-  await new Promise(resolve => setTimeout(resolve, 400))
+  await until(async () => (await plugin.status()).phase === 'running', 'ready 事件把 phase 推到 running')
   let status = await plugin.status()
   assert.equal(status.phase, 'running', 'ready 后应为 running')
   assert.equal(status.fqdn, 'dsh.example.ts.net')
@@ -282,14 +295,14 @@ test('sidecar 的 Running / NeedsLogin 状态大小写不影响判定', async ()
   // 关键回归：sidecar 周期性上报的是 ipn.BackendState（首字母大写），
   // 不能让 phase 掉回 starting，否则面板永远显示「正在连接」。
   handle.emit(JSON.stringify({ type: 'state', state: 'Running', url: 'https://dsh.example.ts.net' }))
-  await new Promise(resolve => setTimeout(resolve, 400))
+  await until(async () => (await plugin.status()).message === '已接入 tailnet', '大写 Running 被正确识别')
   status = await plugin.status()
   assert.equal(status.phase, 'running', '大写 Running 不应把 phase 打回 starting')
   assert.equal(status.message, '已接入 tailnet')
 
   // NeedsLogin 仍然要如实反映
   handle.emit(JSON.stringify({ type: 'state', state: 'NeedsLogin' }))
-  await new Promise(resolve => setTimeout(resolve, 400))
+  await until(async () => (await plugin.status()).phase === 'starting', 'NeedsLogin 让 phase 回到 starting')
   status = await plugin.status()
   assert.equal(status.phase, 'starting')
   assert.equal(status.message, '需要在浏览器里批准这台设备')
@@ -314,7 +327,7 @@ test('保存配置会写回 volatile 配置并触发重连', async () => {
   }, routes)
   apply(ctx, plain())
   ctx.__activate()
-  await new Promise(resolve => setTimeout(resolve, 250))
+  await until(() => subprocess.spawned.length > 0, 'sidecar 被 spawn')
   const before = subprocess.spawned.length
   const route = routes[0]
   const res = await callRoute(route, 'POST', '/config', { hostname: 'My DSH', port: 8443, mode: 'tls' })
@@ -322,8 +335,7 @@ test('保存配置会写回 volatile 配置并触发重连', async () => {
   assert.equal(edits.length, 1)
   assert.equal(edits[0].hostname, 'my-dsh', '节点名会被规范化成 DNS 标签')
   assert.equal(edits[0].port, 8443)
-  await new Promise(resolve => setTimeout(resolve, 250))
-  assert.ok(subprocess.spawned.length > before, '配置变化后应重启 sidecar')
+  await until(() => subprocess.spawned.length > before, '配置变化后重启 sidecar')
   await ctx.__dispose()
 })
 
@@ -334,11 +346,11 @@ test('来源栅栏拒绝跨站请求', async () => {
   const ctx = makeCtx({ subprocess, credentials }, routes)
   const plugin = apply(ctx, plain())
   ctx.__activate()
-  await new Promise(resolve => setTimeout(resolve, 250))
+  await until(() => subprocess.spawned.length > 0, 'sidecar 被 spawn')
   // 伪造 sidecar 的 ready 事件，让 allowedOrigins 知道 tailnet authority
   const handle = subprocess.spawned[0].handle
   handle.emit(JSON.stringify({ type: 'ready', state: 'running', fqdn: 'dsh.example.ts.net', url: 'https://dsh.example.ts.net/', version: '0.1.0' }))
-  await new Promise(resolve => setTimeout(resolve, 400))
+  await until(async () => (await plugin.status()).fqdn === 'dsh.example.ts.net', 'ready 事件带上 FQDN')
   const route = routes[0]
   const bad = await callRoute(route, 'GET', '/status', undefined, {
     'sec-fetch-site': 'cross-site'
