@@ -33,15 +33,15 @@ jobs:
     strategy:
       matrix:
         include:
-          - os: macos-14        # Apple Silicon
+          # macos-14 在本仓库被解析成不可用的变体（macos-14-arm64-us-default），
+          # 实测报 "configuration is not supported"；macos-15 是当前稳定的 arm64 标签。
+          - os: macos-15        # Apple Silicon
             binary: dsh-tsnet-helper-darwin-arm64
-            prefix: ''
+          # macos-13 是最后一个 Intel 托管镜像。
           - os: macos-13        # Intel
             binary: dsh-tsnet-helper-darwin-x64
-            prefix: ''
           - os: windows-latest
             binary: dsh-tsnet-helper-windows-x64.exe
-            prefix: ''
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
