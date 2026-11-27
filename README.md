@@ -108,9 +108,9 @@ npm run release        # 产出发布包，并在临时目录里验证能装能�
 发布包就是 `npm pack` 的产物，可直接安装：
 
 ```sh
-npm install ./alfredhuang211-dsh-tailscale-0.1.2.tgz
+npm install ./alfredhuang211-dsh-tailscale-0.1.3.tgz
 # 或装进某个 profile：
-dsh plugin --profile <profile> add ./alfredhuang211-dsh-tailscale-0.1.2.tgz
+dsh plugin --profile <profile> add ./alfredhuang211-dsh-tailscale-0.1.3.tgz
 ```
 
 包内 17 个文件：`lib/`、`bin/`（三个平台二进制）、`client.js`、`cordis.patch.yml`、
@@ -124,7 +124,7 @@ dsh plugin --profile <profile> add ./alfredhuang211-dsh-tailscale-0.1.2.tgz
 3. 打 tag 并推送，触发 CI 发布：
 
 ```sh
-git tag v0.1.2 && git push origin v0.1.2
+git tag v0.1.3 && git push origin v0.1.3
 ```
 
 `publish.yml` 从 tag 触发，走 npm OIDC trusted publishing（不读任何 `NPM_TOKEN`），
