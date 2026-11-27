@@ -1,0 +1,7 @@
+# files 字段已声明白名单，这里是第二道保险：
+# 任何人改了 files 也可能不小心把这些带进包。
+sidecar/
+test/
+scripts/
+.github/
+*.tgz

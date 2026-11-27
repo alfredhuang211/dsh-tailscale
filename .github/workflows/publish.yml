@@ -1,0 +1,110 @@
+name: publish
+
+# 从 tag 发布，绝不由分支推送触发：tag 是人做出的决定，工作流只负责执行。
+# v* 对应本仓库的 tag 约定（v0.1.0）。
+on:
+  push:
+    tags:
+      - 'v*'
+  # 从 Actions 页面手动跑一次空转，验证整条流水线（装依赖、测试、打包），
+  # 不发布任何东西。
+  workflow_dispatch:
+    inputs:
+      dry-run:
+        description: 'Only build and pack; do not publish'
+        type: boolean
+        default: true
+
+# Trusted publishing（OIDC）需要 id-token: write；其余一律只读。
+permissions:
+  contents: read
+  id-token: write
+
+concurrency:
+  group: publish-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      # Node 24 而不是 22：OIDC trusted publishing 需要 npm >= 11.5.1，
+      # 而 Node 22 自带 npm 10.x，永远不会尝试 OIDC 交换。
+      #
+      # 故意不设 registry-url：一旦设置，setup-node 会往 runner 的 .npmrc 里写
+      # //registry.npmjs.org/:_authToken=${NODE_AUTH_TOKEN}，npm 见到凭据就不再
+      # 走 OIDC，registry 回报的却是误导性的 E404。
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+          # 发布构建绝不复用依赖缓存：被污染的缓存会进到产物里。
+          package-manager-cache: false
+
+      - name: Install
+        run: npm ci
+
+      # 这里再跑一次测试：test.yml 与 publish.yml 相互独立，
+      # 没有任何机制保证测试先于此完成。
+      - name: Test
+        run: npm test
+
+      - name: Pack
+        run: npm pack --dry-run
+
+      - name: Check the tag matches the manifest version
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: |
+          manifest="$(node -p "require('./package.json').version")"
+          tag="${GITHUB_REF_NAME#v}"
+          if [ "$manifest" != "$tag" ]; then
+            echo "::error::Tag $GITHUB_REF_NAME does not match package.json version $manifest"
+            exit 1
+          fi
+          echo "Tag and manifest agree on $manifest"
+
+      # 拒绝带着静态凭据发布：npm 会优先使用 _authToken / NODE_AUTH_TOKEN
+      # 而不是 OIDC，失败信息（PUT 上的 E404）既不提 token 也不提变量名。
+      - name: Assert no static npm credential is present
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: |
+          if [ -n "${NODE_AUTH_TOKEN:-}" ]; then
+            echo "::error::NODE_AUTH_TOKEN is set; npm would use it instead of OIDC"
+            exit 1
+          fi
+          if grep -q "_authToken" "$HOME/.npmrc" 2>/dev/null; then
+            echo "::error::~/.npmrc carries an _authToken; npm would use it instead of OIDC"
+            exit 1
+          fi
+          echo "No static credential present; npm will use OIDC"
+
+      - name: Publish
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: npm publish --access public --provenance
+
+      - name: Publish (dry run requested)
+        if: github.event_name == 'workflow_dispatch' && inputs.dry-run
+        run: |
+          echo "Dry run requested — skipping publish."
+          echo "The pack step above proved the tarball builds."
+
+      - name: Verify the release is installable
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: |
+          name="$(node -p "require('./package.json').name")"
+          version="$(node -p "require('./package.json').version")"
+          # npm 先登记版本、tarball 稍后才可下载；消费者遇到的是后者，
+          # 所以要轮询到 tarball 真的 200 为止（最多约 30 分钟）。
+          for attempt in $(seq 1 120); do
+            code="$(curl -s -o /dev/null -w '%{http_code}' \
+              "https://registry.npmjs.org/${name}/-/${name#*/}-${version}.tgz" || true)"
+            if [ "$code" = "200" ]; then
+              echo "::notice::$name@$version is installable"
+              exit 0
+            fi
+            echo "attempt $attempt: tarball HTTP $code; waiting"
+            sleep 15
+          done
+          echo "::error::$name@$version was published but its tarball never became available"
+          exit 1

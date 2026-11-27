@@ -1,0 +1,67 @@
+name: test
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        # 插件跑在宿主进程里，宿主要求 Node >= 22；两个 LTS 都验一遍。
+        node-version: ['22.x', '24.x']
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node-version }}
+          cache: npm
+
+      # 测试只用 Node 内置模块 + 一个已提交的 schemastery 依赖，
+      # 不编译 sidecar、也不联网。
+      - run: npm ci
+      - run: npm test
+
+      # 打包是不发布的那一半：确认 files 字段没有漏掉运行期文件。
+      - run: npm pack --dry-run
+
+  # 二进制是随包发布的产物，必须能在它声称的平台上真正执行，
+  # 而不是"交叉编译通过"就算数。
+  binaries:
+    strategy:
+      matrix:
+        include:
+          - os: macos-14        # Apple Silicon
+            binary: dsh-tsnet-helper-darwin-arm64
+            prefix: ''
+          - os: macos-13        # Intel
+            binary: dsh-tsnet-helper-darwin-x64
+            prefix: ''
+          - os: windows-latest
+            binary: dsh-tsnet-helper-windows-x64.exe
+            prefix: ''
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Binary starts and reports its version contract
+        shell: bash
+        run: |
+          # 空 stdin 必须被拒绝并返回 1：证明进程能起来、能读 stdin、能出 JSON 事件。
+          set +e
+          echo -n '' | ./bin/${{ matrix.binary }} --dir .bin-state --target http://127.0.0.1:1 > out.txt 2>&1
+          code=$?
+          set -e
+          cat out.txt
+          if [ "$code" != "1" ]; then
+            echo "::error::${{ matrix.binary }} exited $code, expected 1"
+            exit 1
+          fi
+          # 事件必须是可解析的 JSON 行。
+          node -e "
+            const line = require('node:fs').readFileSync('out.txt','utf8').split('\n')[0];
+            const ev = JSON.parse(line);
+            if (ev.type !== 'error' || !ev.version) { console.error('bad event', ev); process.exit(1); }
+            console.log('event ok:', ev.type, ev.version);
+          "

@@ -52,7 +52,10 @@
     "@deepseek-ai/cordis": "^4.2.0-alpha.1"
   },
   "scripts": {
-    "build:sidecar": "sh sidecar/build-all.sh"
+    "test": "node --test test/*.test.mjs",
+    "build:sidecar": "sh sidecar/build-all.sh",
+    "release": "sh scripts/release.sh",
+    "prepublishOnly": "npm test"
   },
   "author": "alfredhuang",
   "repository": {

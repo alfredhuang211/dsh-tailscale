@@ -98,9 +98,42 @@ DSH 的来源栅栏只认字面 `Host`，所以 tailnet 域名必须出现在 `c
 ## 开发
 
 ```sh
-node --test test/wiring.test.mjs     # 无宿主接线测试
-npm run build:sidecar                # 重新编译 sidecar
+npm test               # 无宿主接线测试（8 个用例）
+npm run build:sidecar  # 重新编译全部平台 sidecar
+npm run release        # 产出发布包，并在临时目录里验证能装能跑
 ```
+
+### 发布
+
+发布包就是 `npm pack` 的产物，可直接安装：
+
+```sh
+npm install ./alfredhuang211-dsh-tailscale-0.1.0.tgz
+# 或装进某个 profile：
+dsh plugin --profile <profile> add ./alfredhuang211-dsh-tailscale-0.1.0.tgz
+```
+
+包内 17 个文件：`lib/`、`bin/`（三个平台二进制）、`client.js`、`cordis.patch.yml`、
+`locale/`、`icon.svg`、`docs/`、`README.md`、`LICENSE`。`sidecar/` 源码与 `test/`
+不入包（它们随仓库分发）。
+
+**发布流程：**
+
+1. 改版本号并提交：`npm version patch --no-git-tag-version`
+2. `npm run release` —— 打包 + 干净安装验证
+3. 打 tag 并推送，触发 CI 发布：
+
+```sh
+git tag v0.1.0 && git push origin v0.1.0
+```
+
+`publish.yml` 从 tag 触发，走 npm OIDC trusted publishing（不读任何 `NPM_TOKEN`），
+发布前会校验 tag 与 `package.json` 版本一致、并重跑测试。
+
+**CI（`.github/workflows/test.yml`）** 做两件事：跑测试与 `npm pack --dry-run`
+（Node 22/24 两个版本）；以及在 `macos-14`、`macos-13`、`windows-latest` 上分别执行
+对应二进制，断言它在缺失 secret 时返回 1 并输出合法 JSON 事件——二进制是随包产物，
+"交叉编译通过"不算数。
 
 ## License
 
