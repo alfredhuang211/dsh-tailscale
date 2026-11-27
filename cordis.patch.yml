@@ -1,0 +1,24 @@
+# dsh-tailscale bundle patch —— 把插件挂进 profile
+#
+#   id   = profile 条目 id，同时也是设置命名空间（设置页按它归档、
+#          configEditor 按它定位本行，所以不要改）
+#   name = 模块标识符，装成 npm 包后就是包名
+#
+# 所有字段都有默认值，所以这里只写一行最小插入。用户配置请走
+# 「设置 → Tailscale」或在 profile 的 cordis.patch.yml 里覆盖本行。
+#
+# ⚠️ 本插件会在拿到 tailnet FQDN 之后，自动把该 authority 写进
+#    connection.trustedHosts 与 web-runtime.publicUrl（经 configEditor）。
+#    如果 profile 里没有这两行，需要手动补：
+#
+#      - id: connection
+#        name: "@deepseek-ai/dsh-client-connection"
+#        config:
+#          trustedHosts: ["<hostname>.<tailnet>.ts.net"]
+#      - id: web-runtime
+#        name: "@deepseek-ai/dsh-web-app"
+#        config:
+#          publicUrl: "https://<hostname>.<tailnet>.ts.net/"
+- insert:
+    - id: tailscale
+      name: '@alfredhuang211/dsh-tailscale'

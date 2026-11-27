@@ -1,0 +1,7 @@
+node_modules/
+*.tgz
+.DS_Store
+
+# Go 构建产物：编译中间物留在 sidecar/ 里，只提交 bin/ 下的最终二进制
+sidecar/dsh-tsnet-helper-*
+sidecar/*.test

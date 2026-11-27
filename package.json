@@ -1,0 +1,65 @@
+{
+  "name": "@alfredhuang211/dsh-tailscale",
+  "version": "0.1.0",
+  "description": "DeepSeek Harness 插件：用内嵌 tsnet 把 Web GUI 接入 tailnet，手机等 tailnet 设备免令牌直连。",
+  "keywords": [
+    "dsh",
+    "deepseek-harness",
+    "plugin",
+    "tailscale",
+    "tsnet",
+    "remote"
+  ],
+  "license": "MIT",
+  "type": "module",
+  "main": "lib/index.js",
+  "exports": {
+    ".": "./lib/index.js",
+    "./client": "./client.js",
+    "./package.json": "./package.json",
+    "./cordis.patch.yml": "./cordis.patch.yml",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg"
+  },
+  "engines": {
+    "node": ">=22",
+    "dsh": ">=0.2.3-alpha.2 <0.3.0"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web"
+    }
+  },
+  "icon": "icon.svg",
+  "files": [
+    "lib",
+    "bin",
+    "client.js",
+    "cordis.patch.yml",
+    "locale",
+    "icon.svg",
+    "docs",
+    "README.md",
+    "LICENSE"
+  ],
+  "dependencies": {
+    "@deepseek-ai/schemastery": "~3.20.0-alpha.1"
+  },
+  "peerDependencies": {
+    "@deepseek-ai/cordis": "^4.2.0-alpha.1"
+  },
+  "scripts": {
+    "build:sidecar": "cd sidecar && go build -trimpath -ldflags \"-s -w\" -o ../bin/dsh-tsnet-helper-darwin-arm64 ."
+  },
+  "author": "alfredhuang",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/alfredhuang211/dsh-tailscale.git"
+  },
+  "publishConfig": {
+    "access": "public"
+  }
+}

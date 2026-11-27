@@ -1,0 +1,83 @@
+{
+  "meta": {
+    "title": "Tailscale access",
+    "description": "Join this Host to your tailnet with an embedded tsnet node, so phones and other tailnet devices open the Web GUI without copying a token.",
+    "detail": "docs/DETAIL.md"
+  },
+  "section": {
+    "title": "Tailscale",
+    "subtitle": "Reach this Host from your phone over your tailnet."
+  },
+  "status": {
+    "idle": "Not connected",
+    "starting": "Connecting",
+    "running": "Online",
+    "error": "Needs attention",
+    "stopped": "Access off",
+    "since": "Online since {time}",
+    "peers": "{count} devices in tailnet",
+    "address": "Address",
+    "copy": "Copy",
+    "copied": "Copied",
+    "refresh": "Refresh",
+    "restart": "Reconnect",
+    "restarting": "Reconnecting…",
+    "open": "Open",
+    "notReady": "No address yet — connect first."
+  },
+  "form": {
+    "enable": "Expose this Host over Tailscale",
+    "enableHint": "When off, the embedded node goes offline and the tailnet address stops working.",
+    "hostname": "Node name",
+    "hostnameHint": "Appears as <name>.<tailnet>.ts.net",
+    "mode": "Transport",
+    "modeTls": "HTTPS (Tailscale certificate)",
+    "modeHttp": "HTTP (troubleshooting only)",
+    "port": "Tailnet port",
+    "tag": "Node tag",
+    "tagHint": "Optional, for example tag:dsh. A tagged node has no user identity, so choose the access rule below with care.",
+    "access": "Who may sign in",
+    "accessTailnet": "Anyone in this tailnet",
+    "accessAllowlist": "Only the logins listed below",
+    "allowTagged": "Accept tagged devices",
+    "allowTaggedHint": "Tagged devices carry no user identity, so they cannot be matched against the login list.",
+    "allowedLogins": "Allowed logins",
+    "allowedLoginsHint": "One Tailscale account email per line.",
+    "restartOnDrop": "Reconnect automatically",
+    "restartOnDropHint": "Restart the node after an unexpected exit, up to five times.",
+    "save": "Save",
+    "saving": "Saving…",
+    "saved": "Saved",
+    "advanced": "Advanced"
+  },
+  "credentials": {
+    "title": "Joining the tailnet",
+    "authKey": "Auth key",
+    "authKeyHint": "tskey-auth-… Only needed the first time; the node state is kept in the plugin's state directory.",
+    "authKeySaved": "An auth key is saved.",
+    "authKeyMissing": "No auth key saved.",
+    "clientSecret": "OAuth client secret",
+    "clientSecretHint": "tskey-client-… Alternative to an auth key; the node mints its own key.",
+    "clientSecretSaved": "A client secret is saved.",
+    "clientSecretMissing": "No client secret saved.",
+    "save": "Save",
+    "clear": "Remove",
+    "placeholder": "Paste here — the value is never displayed again"
+  },
+  "authUrl": {
+    "title": "Approve this device",
+    "body": "Open the link below and approve the node in your tailnet. The page updates by itself once the node is online."
+  },
+  "trust": {
+    "title": "Host trust",
+    "body": "DSH only accepts requests for authorities it trusts. The plugin writes the tailnet name into the connection row automatically.",
+    "manual": "This profile has no config editor, so add {authority} to connection.trustedHosts and set web-runtime.publicUrl by hand.",
+    "automatic": "Managed automatically."
+  },
+  "errors": {
+    "load": "Could not read the status",
+    "save": "Could not save",
+    "credential": "Could not save the credential",
+    "restart": "Could not reconnect"
+  }
+}

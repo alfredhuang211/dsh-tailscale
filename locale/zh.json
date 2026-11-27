@@ -1,0 +1,83 @@
+{
+  "meta": {
+    "title": "Tailscale 接入",
+    "description": "用内嵌 tsnet 节点把本机 Harness 接入 tailnet，手机等 tailnet 设备免令牌直接打开 Web 界面。",
+    "detail": "docs/DETAIL.md"
+  },
+  "section": {
+    "title": "Tailscale",
+    "subtitle": "让手机通过 tailnet 直接连上这台机器的 Harness。"
+  },
+  "status": {
+    "idle": "未接入",
+    "starting": "正在连接",
+    "running": "已在线",
+    "error": "需要处理",
+    "stopped": "接入已关闭",
+    "since": "在线起始 {time}",
+    "peers": "tailnet 内 {count} 台设备",
+    "address": "访问地址",
+    "copy": "复制",
+    "copied": "已复制",
+    "refresh": "刷新",
+    "restart": "重新连接",
+    "restarting": "正在重连…",
+    "open": "打开",
+    "notReady": "还没有可用地址 —— 先完成接入。"
+  },
+  "form": {
+    "enable": "通过 Tailscale 暴露这台 Host",
+    "enableHint": "关闭后内嵌节点会下线，tailnet 地址立刻不可用。",
+    "hostname": "节点名",
+    "hostnameHint": "最终地址是 <节点名>.<tailnet>.ts.net",
+    "mode": "传输方式",
+    "modeTls": "HTTPS（Tailscale 签发证书）",
+    "modeHttp": "HTTP（仅排查用）",
+    "port": "tailnet 端口",
+    "tag": "节点 tag",
+    "tagHint": "可选，例如 tag:dsh。tag 节点没有用户身份，下面的访问规则要谨慎。",
+    "access": "谁可以登录",
+    "accessTailnet": "tailnet 内任何人",
+    "accessAllowlist": "仅下面列出的登录名",
+    "allowTagged": "接受 tag 设备",
+    "allowTaggedHint": "tag 设备没有用户身份，无法与登录名比对。",
+    "allowedLogins": "允许的登录名",
+    "allowedLoginsHint": "一行一个 Tailscale 账号邮箱。",
+    "restartOnDrop": "自动重连",
+    "restartOnDropHint": "意外退出后自动重启，最多五次。",
+    "save": "保存",
+    "saving": "保存中…",
+    "saved": "已保存",
+    "advanced": "高级"
+  },
+  "credentials": {
+    "title": "加入 tailnet",
+    "authKey": "Auth key",
+    "authKeyHint": "tskey-auth-… 只需首次入网；节点状态保存在插件的状态目录里。",
+    "authKeySaved": "已保存 auth key。",
+    "authKeyMissing": "尚未保存 auth key。",
+    "clientSecret": "OAuth client secret",
+    "clientSecretHint": "tskey-client-… 与 auth key 二选一，节点会自己换 key。",
+    "clientSecretSaved": "已保存 client secret。",
+    "clientSecretMissing": "尚未保存 client secret。",
+    "save": "保存",
+    "clear": "移除",
+    "placeholder": "粘贴到这里 —— 保存后不会再显示"
+  },
+  "authUrl": {
+    "title": "批准这台设备",
+    "body": "打开下面的链接并在 tailnet 里批准该节点；上线后本页会自动更新。"
+  },
+  "trust": {
+    "title": "Host 信任",
+    "body": "Harness 只接受它信任的 authority。插件会自动把 tailnet 名字写进 connection 那一行。",
+    "manual": "当前 profile 没有 configEditor，请手动把 {authority} 加进 connection.trustedHosts，并设置 web-runtime.publicUrl。",
+    "automatic": "已自动同步。"
+  },
+  "errors": {
+    "load": "读取状态失败",
+    "save": "保存失败",
+    "credential": "凭据保存失败",
+    "restart": "重连失败"
+  }
+}
