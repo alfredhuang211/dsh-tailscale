@@ -61,5 +61,9 @@
   },
   "publishConfig": {
     "access": "public"
+  },
+  "homepage": "https://github.com/alfredhuang211/dsh-tailscale#readme",
+  "bugs": {
+    "url": "https://github.com/alfredhuang211/dsh-tailscale/issues"
   }
 }

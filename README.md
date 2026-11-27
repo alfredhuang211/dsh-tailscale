@@ -21,7 +21,11 @@
 ## 安装
 
 ```sh
+# 从 npm（发布后）
 dsh plugin --profile <profile> add @alfredhuang211/dsh-tailscale
+
+# 或直接从 GitHub
+dsh plugin --profile <profile> add github:alfredhuang211/dsh-tailscale
 ```
 
 装好后在 **设置 → Tailscale** 里粘贴 auth key（`tskey-auth-…`），节点会自动入网。
@@ -86,3 +90,7 @@ npm run build:sidecar                # 重新编译 sidecar
 ## License
 
 MIT
+
+## 仓库
+
+<https://github.com/alfredhuang211/dsh-tailscale>
