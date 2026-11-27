@@ -11,7 +11,7 @@ import { test, after } from 'node:test'
 import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
 
-import { mkdtempSync } from 'node:fs'
+import { mkdtempSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
@@ -23,6 +23,17 @@ const { defaults } = await import('../lib/config.js')
 
 /** 测试里直接用解包后的配置（宿主给的是 volatile 引用，apply 内部自己解包） */
 const plain = (overrides = {}) => ({ ...defaults(), ...overrides })
+
+/**
+ * 一个"存在即可执行"的占位文件：接线测试不该要求本机有对应平台的 sidecar 产物
+ * （CI 跑 Linux，而 Linux 产物暂不发布）。
+ */
+function fakeHelper() {
+  const dir = mkdtempSync(join(tmpdir(), 'dsh-tsnet-helper-'))
+  const file = join(dir, process.platform === 'win32' ? 'dsh-tsnet-helper.exe' : 'dsh-tsnet-helper')
+  writeFileSync(file, '#!/bin/sh\nexit 0\n', { mode: 0o755 })
+  return file
+}
 
 /** 轮询直到 predicate 成立（默认 5s 上限）：CI 比本机慢得多，固定睡眠必然抖动 */
 async function until(predicate, what, timeoutMs = 5000) {
@@ -166,7 +177,7 @@ test('默认配置合法且带默认值', () => {
 test('apply 在缺失可选服务时也能装载并注册路由', async () => {
   const routes = []
   const ctx = makeCtx({}, routes)
-  const plugin = apply(ctx, plain())
+  const plugin = apply(ctx, plain(), { helperPath: fakeHelper() })
   assert.equal(routes.length, 1)
   assert.equal(routes[0].path, '/tailscale')
   assert.equal(routes[0].kind, 'prefix')
@@ -180,7 +191,7 @@ test('服务就绪后会 spawn sidecar，并把凭据通过 stdin 传入而非 a
   const subprocess = makeSubprocess()
   const credentials = makeCredentials()
   const ctx = makeCtx({ subprocess, credentials }, routes)
-  const plugin = apply(ctx, plain({ hostname: 'dsh-test' }))
+  const plugin = apply(ctx, plain({ hostname: 'dsh-test' }), { helperPath: fakeHelper() })
   ctx.__activate()
   // 等到首轮 async start() 真正 spawn 出进程（不猜时长）
   await until(() => subprocess.spawned.length > 0, 'sidecar 被 spawn')
@@ -216,7 +227,7 @@ test('认证 Provider 只认签名头，且共享同一个 owner Peer', async ()
       }
     }
   }, routes)
-  apply(ctx, plain({ accessMode: 'allowlist', allowedLogins: ['me@example.com'] }))
+  apply(ctx, plain({ accessMode: 'allowlist', allowedLogins: ['me@example.com'] }), { helperPath: fakeHelper() })
   ctx.__activate()
   await until(() => authentication.providers.length === 1, '认证 Provider 注册完成')
 
@@ -280,7 +291,7 @@ test('sidecar 的 Running / NeedsLogin 状态大小写不影响判定', async ()
   const subprocess = makeSubprocess()
   const credentials = makeCredentials()
   const ctx = makeCtx({ subprocess, credentials }, routes)
-  const plugin = apply(ctx, plain())
+  const plugin = apply(ctx, plain(), { helperPath: fakeHelper() })
   ctx.__activate()
   await until(() => subprocess.spawned.length > 0, 'sidecar 被 spawn')
   const handle = subprocess.spawned[0].handle
@@ -325,7 +336,7 @@ test('保存配置会写回 volatile 配置并触发重连', async () => {
       }
     }
   }, routes)
-  apply(ctx, plain())
+  apply(ctx, plain(), { helperPath: fakeHelper() })
   ctx.__activate()
   await until(() => subprocess.spawned.length > 0, 'sidecar 被 spawn')
   const before = subprocess.spawned.length
@@ -344,7 +355,7 @@ test('来源栅栏拒绝跨站请求', async () => {
   const subprocess = makeSubprocess()
   const credentials = makeCredentials()
   const ctx = makeCtx({ subprocess, credentials }, routes)
-  const plugin = apply(ctx, plain())
+  const plugin = apply(ctx, plain(), { helperPath: fakeHelper() })
   ctx.__activate()
   await until(() => subprocess.spawned.length > 0, 'sidecar 被 spawn')
   // 伪造 sidecar 的 ready 事件，让 allowedOrigins 知道 tailnet authority
