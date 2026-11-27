@@ -30,7 +30,22 @@ dsh plugin --profile <profile> add github:alfredhuang211/dsh-tailscale
 
 装好后在 **设置 → Tailscale** 里粘贴 auth key（`tskey-auth-…`），节点会自动入网。
 
-预编译二进制目前提供 `darwin-arm64`。其它平台在包目录执行 `npm run build:sidecar`（需要 Go 1.27+）。
+### 预编译二进制
+
+| 平台 | 文件 | 状态 |
+|---|---|---|
+| macOS Apple Silicon | `bin/dsh-tsnet-helper-darwin-arm64` | 已提供 |
+| macOS Intel | `bin/dsh-tsnet-helper-darwin-x64` | 已提供（Rosetta 下实测可运行） |
+| Windows x64 | `bin/dsh-tsnet-helper-windows-x64.exe` | 已提供 |
+| Linux | — | 未提供；在该平台执行 `npm run build:sidecar` |
+
+全部为 `CGO_ENABLED=0` 纯静态构建，Windows 版不需要额外安装 VC++ 运行库。重新生成全部产物：
+
+```sh
+npm run build:sidecar     # 需要 Go 1.27+
+```
+
+文件名规则是 `dsh-tsnet-helper-<平台>-<arch>`，其中 arch 跟随 Node 的 `process.arch`（即 `x64`，不是 Go 的 `amd64`）；Windows 版带 `.exe`。
 
 ## 首次接入清单
 

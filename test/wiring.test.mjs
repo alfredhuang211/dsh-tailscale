@@ -242,6 +242,26 @@ test('认证 Provider 只认签名头，且共享同一个 owner Peer', async ()
   await ctx.__dispose()
 })
 
+test('三个平台的 sidecar 二进制都已随包提供，命名跟随 Node 的 arch', async () => {
+  const { sidecarPath, availableBinaries } = await import('../lib/sidecar.js')
+  const { existsSync } = await import('node:fs')
+  const expected = [
+    ['darwin', 'arm64', 'dsh-tsnet-helper-darwin-arm64'],
+    ['darwin', 'x64', 'dsh-tsnet-helper-darwin-x64'],
+    ['win32', 'x64', 'dsh-tsnet-helper-windows-x64.exe']
+  ]
+  for (const [platform, arch, file] of expected) {
+    const resolved = sidecarPath(platform, arch)
+    assert.ok(resolved.endsWith(file), `${platform}/${arch} 应解析到 ${file}，实际 ${resolved}`)
+    assert.ok(existsSync(resolved), `${file} 必须存在`)
+  }
+  // Linux 暂不提供，但诊断信息要能说明现状
+  const linux = sidecarPath('linux', 'x64')
+  assert.ok(linux.endsWith('dsh-tsnet-helper-linux-x64'))
+  assert.equal(existsSync(linux), false, 'Linux 产物暂不随包提供')
+  assert.ok(availableBinaries().length >= 3)
+})
+
 test('sidecar 的 Running / NeedsLogin 状态大小写不影响判定', async () => {
   const routes = []
   const subprocess = makeSubprocess()

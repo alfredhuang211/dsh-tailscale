@@ -52,7 +52,7 @@
     "@deepseek-ai/cordis": "^4.2.0-alpha.1"
   },
   "scripts": {
-    "build:sidecar": "cd sidecar && go build -trimpath -ldflags \"-s -w\" -o ../bin/dsh-tsnet-helper-darwin-arm64 ."
+    "build:sidecar": "sh sidecar/build-all.sh"
   },
   "author": "alfredhuang",
   "repository": {
