@@ -17,7 +17,6 @@
 package main
 
 import (
-	"bufio"
 	"context"
 	"crypto/hmac"
 	"crypto/sha256"
@@ -26,6 +25,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"log"
 	"net"
 	"net/http"
@@ -65,16 +65,16 @@ type options struct {
 
 // event is one JSON line on stdout.
 type event struct {
-	Type    string   `json:"type"`
-	Message string   `json:"message,omitempty"`
-	State   string   `json:"state,omitempty"`
-	FQDN    string   `json:"fqdn,omitempty"`
-	URL     string   `json:"url,omitempty"`
-	IP4     string   `json:"ip4,omitempty"`
-	IP6     string   `json:"ip6,omitempty"`
-	NumPeers int     `json:"peers,omitempty"`
-	Version string   `json:"version,omitempty"`
-	Errors  []string `json:"errors,omitempty"`
+	Type     string   `json:"type"`
+	Message  string   `json:"message,omitempty"`
+	State    string   `json:"state,omitempty"`
+	FQDN     string   `json:"fqdn,omitempty"`
+	URL      string   `json:"url,omitempty"`
+	IP4      string   `json:"ip4,omitempty"`
+	IP6      string   `json:"ip6,omitempty"`
+	NumPeers int      `json:"peers,omitempty"`
+	Version  string   `json:"version,omitempty"`
+	Errors   []string `json:"errors,omitempty"`
 }
 
 var outMu sync.Mutex
@@ -106,25 +106,40 @@ func main() {
 	flag.BoolVar(&opts.allowTagged, "allow-tagged", true, "accept callers from tagged nodes that have no user identity")
 	flag.BoolVar(&opts.verbose, "v", false, "verbose tsnet backend logging to stderr")
 	flag.Parse()
+	if err := run(opts); err != nil {
+		fail(err.Error())
+	}
+}
 
+func run(opts options) error {
 	target, err := url.Parse(opts.target)
 	if err != nil || target.Host == "" {
-		fail("bad --target: " + opts.target)
+		return fmt.Errorf("bad --target: %s", opts.target)
 	}
 	if opts.dir == "" {
-		fail("--dir is required")
+		return errors.New("--dir is required")
 	}
 	if err := os.MkdirAll(opts.dir, 0o700); err != nil {
-		fail("state dir: " + err.Error())
-	}
-
-	creds := readCredentials()
-	if creds.Secret == "" {
-		fail("stdin must carry a non-empty secret")
+		return fmt.Errorf("state dir: %w", err)
 	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	stopControl := watchParentControl(cancel)
+	defer stopControl()
+
+	creds, err := readCredentials(ctx, os.Stdin, 30*time.Second)
+	if ctx.Err() != nil {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if creds.Secret == "" {
+		return errors.New("stdin must carry a non-empty secret")
+	}
 
 	srv := &tsnet.Server{
 		Hostname: opts.hostname,
@@ -150,58 +165,75 @@ func main() {
 	if opts.tag != "" {
 		srv.AdvertiseTags = []string{opts.tag}
 	}
-	defer srv.Close()
+	return runNode(ctx, srv.Close, func() (event, error) {
+		status, err := srv.Up(ctx)
+		if err != nil {
+			return event{}, fmt.Errorf("tsnet up: %w", err)
+		}
+		fqdn := strings.TrimSuffix(status.Self.DNSName, ".")
+		if fqdn == "" {
+			return event{}, errors.New("tailnet did not assign a DNS name (is MagicDNS enabled?)")
+		}
+		scheme := "https"
+		if opts.mode != "tls" {
+			scheme = "http"
+		}
+		ip4, ip6 := srv.TailscaleIPs()
+		return event{Type: "ready", State: "running", FQDN: fqdn, URL: scheme + "://" + fqdn,
+			IP4: ip4.String(), IP6: ip6.String(), NumPeers: len(status.Peer)}, nil
+	}, func() (net.Listener, error) { return listen(srv, opts) }, func(ready event) http.Handler {
+		go watchState(ctx, srv, ready.URL)
+		return newProxy(target, ready.URL, creds.Secret, opts.allowTagged, srv, ready.FQDN)
+	}, emit, 5*time.Second)
+}
 
-	emit(event{Type: "state", State: "starting"})
-
-	status, err := srv.Up(ctx)
+// runNode owns the node and listener until serving and graceful shutdown finish.
+func runNode(ctx context.Context, closeNode func() error, up func() (event, error),
+	listenFn func() (net.Listener, error), handler func(event) http.Handler,
+	publish func(event), shutdownTimeout time.Duration) error {
+	defer closeNode()
+	publish(event{Type: "state", State: "starting"})
+	ready, err := up()
 	if err != nil {
-		fail("tsnet up: " + err.Error())
+		if ctx.Err() != nil {
+			return nil
+		}
+		return err
 	}
-	fqdn := strings.TrimSuffix(status.Self.DNSName, ".")
-	if fqdn == "" {
-		fail("tailnet did not assign a DNS name (is MagicDNS enabled?)")
+	if ctx.Err() != nil {
+		return nil
 	}
-
-	scheme := "https"
-	if opts.mode != "tls" {
-		scheme = "http"
-	}
-	publicOrigin := scheme + "://" + fqdn
-
-	ip4, ip6 := srv.TailscaleIPs()
-	emit(event{
-		Type: "ready", State: "running", FQDN: fqdn, URL: publicOrigin,
-		IP4: ip4.String(), IP6: ip6.String(), NumPeers: len(status.Peer),
-	})
-
-	ln, err := listen(srv, opts)
+	ln, err := listenFn()
 	if err != nil {
-		emit(event{Type: "error", Message: err.Error(), Errors: []string{err.Error()}})
-		os.Exit(1)
+		return err
 	}
 	defer ln.Close()
-
-	handler := newProxy(target, publicOrigin, creds.Secret, opts.allowTagged, srv, fqdn)
-
-	// Report node state changes without polling the control plane.
-	go watchState(ctx, srv, publicOrigin)
-
-	server := &http.Server{
-		Handler:           handler,
-		ReadHeaderTimeout: 30 * time.Second,
-		// No write timeout: DSH holds SSE and WebSocket streams open for the
-		// lifetime of a session.
+	if ctx.Err() != nil {
+		return nil
 	}
-	go func() {
-		<-ctx.Done()
-		shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	server := &http.Server{Handler: handler(ready), ReadHeaderTimeout: 30 * time.Second}
+	publish(ready)
+	serveDone := make(chan error, 1)
+	go func() { serveDone <- server.Serve(ln) }()
+	select {
+	case err := <-serveDone:
+		_ = server.Close()
+		if !errors.Is(err, http.ErrServerClosed) {
+			return err
+		}
+		return nil
+	case <-ctx.Done():
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), shutdownTimeout)
 		defer cancel()
-		_ = server.Shutdown(shutdownCtx)
-	}()
-	if err := server.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
-		emit(event{Type: "error", Message: err.Error()})
-		os.Exit(1)
+		if err := server.Shutdown(shutdownCtx); err != nil {
+			// Shutdown does not close active connections after its deadline.
+			_ = server.Close()
+		}
+		err := <-serveDone
+		if err != nil && !errors.Is(err, http.ErrServerClosed) {
+			return err
+		}
+		return nil
 	}
 }
 
@@ -217,20 +249,41 @@ func listen(srv *tsnet.Server, opts options) (net.Listener, error) {
 	return srv.Listen("tcp", opts.listen)
 }
 
-func readCredentials() credentials {
-	var c credentials
-	data := make([]byte, 0, 4096)
-	scanner := bufio.NewScanner(os.Stdin)
-	buf := make([]byte, 0, 64*1024)
-	scanner.Buffer(buf, 1024*1024)
-	for scanner.Scan() && len(data) < 1024*1024 {
-		data = append(data, scanner.Bytes()...)
+func readCredentials(ctx context.Context, input io.Reader, timeout time.Duration) (credentials, error) {
+	const maxCredentials = 1024 * 1024
+	type result struct {
+		data []byte
+		err  error
 	}
-	if len(data) == 0 {
-		return c
+	// stdin may be an inherited blocking descriptor. Closing it from another
+	// goroutine is not guaranteed to interrupt its read, so never wait for the
+	// reader on cancellation. The buffered result also cannot block it; main
+	// returns and the process exits even if the inherited read remains blocked.
+	done := make(chan result, 1)
+	go func() {
+		data, err := io.ReadAll(io.LimitReader(input, maxCredentials+1))
+		done <- result{data, err}
+	}()
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return credentials{}, ctx.Err()
+	case <-timer.C:
+		return credentials{}, errors.New("timed out reading stdin credentials")
+	case r := <-done:
+		if r.err != nil {
+			return credentials{}, fmt.Errorf("reading stdin credentials: %w", r.err)
+		}
+		if len(r.data) > maxCredentials {
+			return credentials{}, errors.New("stdin credentials exceed size limit")
+		}
+		var c credentials
+		if err := json.Unmarshal(r.data, &c); err != nil {
+			return credentials{}, errors.New("invalid stdin credentials")
+		}
+		return c, nil
 	}
-	_ = json.Unmarshal(data, &c)
-	return c
 }
 
 func watchState(ctx context.Context, srv *tsnet.Server, publicOrigin string) {
@@ -262,8 +315,8 @@ func watchState(ctx context.Context, srv *tsnet.Server, publicOrigin string) {
 
 // identity is the verified tailnet caller, forwarded to DSH under a signature.
 type identity struct {
-	Login string
-	Node  string
+	Login  string
+	Node   string
 	Tagged bool
 }
 

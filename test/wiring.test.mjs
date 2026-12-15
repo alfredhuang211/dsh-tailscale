@@ -10,6 +10,7 @@
 import { test, after } from 'node:test'
 import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
+import { PassThrough } from 'node:stream'
 
 import { mkdtempSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -115,11 +116,15 @@ function makeSubprocess() {
           return { text: slice, nextOffset: out.text.length, lossy: false }
         }
       }
+      const completion = deferred()
       const handle = {
-        done: new Promise(() => {}),
+        done: completion.promise,
+        control: new PassThrough(),
         terminate() {},
         waitForExit: async () => true,
         collected: { stdout: reader, stderr: reader },
+        finish: completion.resolve,
+        fail: completion.reject,
         emit(line) { out.text += line + '\n' },
         spec
       }
@@ -200,6 +205,9 @@ test('服务就绪后会 spawn sidecar，并把凭据通过 stdin 传入而非 a
   const { spec } = subprocess.spawned[0]
   assert.ok(spec.argv[0].includes('dsh-tsnet-helper'))
   assert.ok(spec.argv.includes('--hostname'))
+  assert.ok(spec.graceMs >= 20_000, 'HTTP 关闭和 tsnet 注销必须有足够宽限期')
+  assert.equal(spec.stdio.control, 'pipe')
+  assert.equal(subprocess.spawned[0].handle.control.destroyed, false)
   assert.ok(!spec.argv.join(' ').includes('tskey-'), 'argv 里不能出现密钥')
   const payload = JSON.parse(spec.stdio.stdin.data)
   assert.equal(payload.secret.length, 64)
@@ -207,6 +215,7 @@ test('服务就绪后会 spawn sidecar，并把凭据通过 stdin 传入而非 a
   // 共享密钥落进 credentials，而不是配置文件
   assert.ok(credentials.records.has('tailscale/proxy-secret'))
   await ctx.__dispose()
+  assert.equal(subprocess.spawned[0].handle.control.destroyed, true)
 })
 
 test('认证 Provider 只认签名头，且共享同一个 owner Peer', async () => {
@@ -230,6 +239,7 @@ test('认证 Provider 只认签名头，且共享同一个 owner Peer', async ()
   apply(ctx, plain({ accessMode: 'allowlist', allowedLogins: ['me@example.com'] }), { helperPath: fakeHelper() })
   ctx.__activate()
   await until(() => authentication.providers.length === 1, '认证 Provider 注册完成')
+  await until(() => subprocess.spawned.length === 1, '共享密钥已加载')
 
   const { createHmac } = await import('node:crypto')
   const secret = credentials.records.get('tailscale/proxy-secret').key
@@ -348,6 +358,247 @@ test('保存配置会写回 volatile 配置并触发重连', async () => {
   assert.equal(edits[0].port, 8443)
   await until(() => subprocess.spawned.length > before, '配置变化后重启 sidecar')
   await ctx.__dispose()
+})
+
+function deferred() {
+  let resolve
+  let reject
+  const promise = new Promise((yes, no) => { resolve = yes; reject = no })
+  return { promise, resolve, reject }
+}
+
+test('卸载等待异步凭据读取且不会再启动', async () => {
+  const subprocess = makeSubprocess()
+  const credentials = makeCredentials()
+  const gate = deferred()
+  const entered = deferred()
+  credentials.readRecord = async () => { entered.resolve(); return gate.promise }
+  const ctx = makeCtx({ subprocess, credentials })
+  apply(ctx, plain(), { helperPath: fakeHelper() })
+  ctx.__activate()
+  await entered.promise
+  const disposal = ctx.__dispose()
+  gate.resolve({ kind: 'api-key', key: 'x'.repeat(64) })
+  await disposal
+  assert.equal(subprocess.spawned.length, 0)
+})
+
+test('永不返回的凭据读取不会阻塞卸载，迟到结果不能启动进程', async () => {
+  for (const key of ['tailscale/proxy-secret', 'tailscale/auth-key', 'tailscale/client-secret']) {
+    const subprocess = makeSubprocess()
+    const credentials = makeCredentials()
+    credentials.records.set('tailscale/proxy-secret', { kind: 'api-key', key: 'x'.repeat(64) })
+    const gate = deferred()
+    const entered = deferred()
+    const read = credentials.readRecord
+    credentials.readRecord = async name => {
+      if (name === key) { entered.resolve(); return gate.promise }
+      return read(name)
+    }
+    const ctx = makeCtx({ subprocess, credentials })
+    apply(ctx, plain(), { helperPath: fakeHelper() })
+    ctx.__activate()
+    await entered.promise
+    const disposal = ctx.__dispose()
+    await Promise.race([
+      disposal,
+      new Promise((_, reject) => setTimeout(() => reject(new Error(`卸载被 ${key} 阻塞`)), 300))
+    ])
+    assert.equal(subprocess.spawned.length, 0)
+    gate.resolve({ kind: 'api-key', key: 'late'.repeat(16) })
+    await new Promise(resolve => setImmediate(resolve))
+    assert.equal(subprocess.spawned.length, 0)
+  }
+})
+
+test('新重启取消卡住的启动预备，迟到旧凭据不会启动或写入', async () => {
+  const subprocess = makeSubprocess()
+  const credentials = makeCredentials()
+  const gate = deferred()
+  const entered = deferred()
+  const read = credentials.readRecord
+  let first = true
+  credentials.readRecord = async key => {
+    if (key === 'tailscale/proxy-secret' && first) {
+      first = false
+      entered.resolve()
+      return gate.promise
+    }
+    return read(key)
+  }
+  const ctx = makeCtx({ subprocess, credentials })
+  const plugin = apply(ctx, plain(), { helperPath: fakeHelper() })
+  ctx.__activate()
+  await entered.promise
+  await plugin.restart()
+  assert.equal(subprocess.spawned.length, 1)
+  const secret = credentials.records.get('tailscale/proxy-secret').key
+  gate.resolve(undefined)
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(credentials.records.get('tailscale/proxy-secret').key, secret)
+  assert.equal(subprocess.spawned.length, 1)
+  await ctx.__dispose()
+})
+
+test('卡住的共享密钥写入不阻塞卸载，迟到的写回调不会写入', async () => {
+  const subprocess = makeSubprocess()
+  const credentials = makeCredentials()
+  const gate = deferred()
+  const entered = deferred()
+  credentials.modifyRecord = async (key, change) => {
+    entered.resolve()
+    await gate.promise
+    const next = await change(credentials.records.get(key))
+    if (next !== undefined) credentials.records.set(key, next)
+  }
+  const ctx = makeCtx({ subprocess, credentials })
+  apply(ctx, plain(), { helperPath: fakeHelper() })
+  ctx.__activate()
+  await entered.promise
+  await Promise.race([
+    ctx.__dispose(),
+    new Promise((_, reject) => setTimeout(() => reject(new Error('卸载被凭据写入阻塞')), 300))
+  ])
+  gate.resolve()
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(credentials.records.size, 0)
+  assert.equal(subprocess.spawned.length, 0)
+})
+
+test('并发重启串行等待退出，旧代最终事件不能覆盖状态', async () => {
+  const subprocess = makeSubprocess()
+  const credentials = makeCredentials()
+  const ctx = makeCtx({ subprocess, credentials })
+  const plugin = apply(ctx, plain(), { helperPath: fakeHelper() })
+  ctx.__activate()
+  await until(() => subprocess.spawned.length === 1, '首次启动')
+  const old = subprocess.spawned[0].handle
+  const exit = deferred()
+  const entered = deferred()
+  old.waitForExit = () => { entered.resolve(); return exit.promise }
+  const first = plugin.restart()
+  await entered.promise
+  const second = plugin.restart()
+  assert.equal(subprocess.spawned.length, 1)
+  assert.equal(old.control.destroyed, false, '等待确认退出期间保持控制管道')
+  exit.resolve(true)
+  await Promise.all([first, second])
+  assert.equal(old.control.destroyed, true)
+  assert.equal(subprocess.spawned.length, 2)
+  old.emit(JSON.stringify({ type: 'ready', fqdn: 'stale.example', url: 'https://stale.example' }))
+  old.finish({ exitCode: 0, signal: null })
+  await new Promise(resolve => setTimeout(resolve, 300))
+  assert.notEqual((await plugin.status()).fqdn, 'stale.example')
+  await ctx.__dispose()
+})
+
+test('未确认退出时拒绝重启，且允许后续再次尝试停止', async () => {
+  const subprocess = makeSubprocess()
+  const credentials = makeCredentials()
+  const ctx = makeCtx({ subprocess, credentials })
+  const plugin = apply(ctx, plain(), { helperPath: fakeHelper() })
+  ctx.__activate()
+  await until(() => subprocess.spawned.length === 1, '首次启动')
+  const handle = subprocess.spawned[0].handle
+  handle.waitForExit = async () => false
+  await assert.rejects(plugin.restart(), /未能确认/)
+  assert.equal(subprocess.spawned.length, 1)
+  assert.equal(handle.control.destroyed, true, '失败时关闭控制通道以请求子进程退出')
+  assert.equal((await plugin.status()).phase, 'error')
+  handle.waitForExit = async () => true
+  await plugin.restart()
+  assert.equal(subprocess.spawned.length, 2)
+  await ctx.__dispose()
+})
+
+test('停止确认的超时晚于 subprocess 宽限期', async t => {
+  const subprocess = makeSubprocess()
+  const ctx = makeCtx({ subprocess, credentials: makeCredentials() })
+  const plugin = apply(ctx, plain(), { helperPath: fakeHelper() })
+  ctx.__activate()
+  await until(() => subprocess.spawned.length === 1, '首次启动')
+  const handle = subprocess.spawned[0].handle
+  const waiting = deferred()
+  handle.waitForExit = () => { waiting.resolve(); return new Promise(() => {}) }
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const restart = plugin.restart()
+  await waiting.promise
+  let settled = false
+  restart.catch(() => { settled = true })
+  t.mock.timers.tick(handle.spec.graceMs)
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(settled, false, '不能在宽限期内放弃确认')
+  t.mock.timers.tick(2000)
+  await assert.rejects(restart, /未能确认/)
+  assert.equal(subprocess.spawned.length, 1)
+  t.mock.timers.reset()
+  handle.waitForExit = async () => true
+  await ctx.__dispose()
+})
+
+test('done 拒绝或主进程退出不代表托管范围退出', async () => {
+  for (const rejected of [false, true]) {
+    const subprocess = makeSubprocess()
+    const ctx = makeCtx({ subprocess, credentials: makeCredentials() })
+    const plugin = apply(ctx, plain({ restartOnDrop: false }), { helperPath: fakeHelper() })
+    ctx.__activate()
+    await until(() => subprocess.spawned.length === 1, '首次启动')
+    const handle = subprocess.spawned[0].handle
+    handle.waitForExit = async () => false
+    if (rejected) handle.fail(new Error('provider error'))
+    else handle.finish({ exitCode: 0, signal: null })
+    await until(async () => (await plugin.status()).phase === 'error', '收到退出通知')
+    await assert.rejects(plugin.restart(), /未能确认/)
+    assert.equal(subprocess.spawned.length, 1)
+    handle.waitForExit = async () => true
+    await plugin.restart()
+    assert.equal(subprocess.spawned.length, 2)
+    await ctx.__dispose()
+  }
+})
+
+test('禁用配置后停止，再启用配置可以重新启动', async () => {
+  const routes = []
+  const subprocess = makeSubprocess()
+  const config = plain()
+  const entry = { options: { id: 'tailscale' } }
+  const editor = {
+    configuration: () => [{ entry, override: config }],
+    edit: async (_entry, change) => Object.assign(config, change(config, {}))
+  }
+  const ctx = makeCtx({ subprocess, credentials: makeCredentials(), configEditor: editor }, routes)
+  apply(ctx, config, { helperPath: fakeHelper() })
+  ctx.__activate()
+  await until(() => subprocess.spawned.length === 1, '首次启动')
+  assert.equal((await callRoute(routes[0], 'POST', '/config', { enabled: false })).status, 200)
+  assert.equal(subprocess.spawned.length, 1)
+  assert.equal(subprocess.spawned[0].handle.control.destroyed, true)
+  assert.equal((await callRoute(routes[0], 'POST', '/config', { enabled: true })).status, 200)
+  assert.equal(subprocess.spawned.length, 2)
+  await ctx.__dispose()
+})
+
+test('初始禁用可启用，卸载期间排队的重启不能启动', async () => {
+  const subprocess = makeSubprocess()
+  const config = plain({ enabled: false })
+  const ctx = makeCtx({ subprocess, credentials: makeCredentials() })
+  const plugin = apply(ctx, config, { helperPath: fakeHelper() })
+  ctx.__activate()
+  await until(async () => (await plugin.status()).phase === 'stopped', '初始禁用')
+  assert.equal(subprocess.spawned.length, 0)
+  config.enabled = true
+  await plugin.restart()
+  assert.equal(subprocess.spawned.length, 1)
+  const exit = deferred()
+  const entered = deferred()
+  subprocess.spawned[0].handle.waitForExit = () => { entered.resolve(); return exit.promise }
+  const restart = plugin.restart()
+  await entered.promise
+  const disposal = ctx.__dispose()
+  exit.resolve(true)
+  await Promise.all([restart, disposal])
+  await plugin.restart()
+  assert.equal(subprocess.spawned.length, 1)
 })
 
 test('来源栅栏拒绝跨站请求', async () => {

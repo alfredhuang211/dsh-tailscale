@@ -140,11 +140,12 @@ DSH 的来源栅栏只认字面 `Host`，所以 tailnet 域名必须出现在 `c
 - 设置页里由 `isLoopback` 派生的入口，在 tailnet 访问时不可用（页面 authority 不是回环），这是 DSH 的既有语义。
 - 入网用的是节点状态目录里的凭据；删掉 `$DSH_HOME/tsnet` 等于退网，需要重新授权。
 - 同一 `hostname` 在 tailnet 里只能有一个节点，两份 DSH 用同一名字会互相踢下线。
+- macOS 上启用受管控制管道后，宿主异常消失时 sidecar 会检测管道关闭并退出；机器断电或 sidecar 自身被强制终止时无法执行优雅清理。Windows 的父进程异常退出保障取决于 DSH 的进程管理方式，尚未进行实机验证。
 
 ## 开发
 
 ```sh
-npm test               # 无宿主接线测试（8 个用例）
+npm test               # 无宿主接线和生命周期测试
 npm run build:sidecar  # 重新编译全部平台 sidecar
 npm run release        # 产出发布包，并在临时目录里验证能装能跑
 ```
@@ -155,9 +156,9 @@ npm run release        # 产出发布包，并在临时目录里验证能装能�
 发布包就是 `npm pack` 的产物，可直接安装：
 
 ```sh
-npm install ./alfredhuang211-dsh-tailscale-0.1.3.tgz
+npm install ./alfredhuang211-dsh-tailscale-0.1.4.tgz
 # 或装进某个 profile：
-dsh plugin --profile <profile> add ./alfredhuang211-dsh-tailscale-0.1.3.tgz
+dsh plugin --profile <profile> add ./alfredhuang211-dsh-tailscale-0.1.4.tgz
 ```
 
 包内含 `lib/`、`bin/`（三个平台二进制）、`client.js`、`cordis.patch.yml`、`locale/`、`icon.svg`、`docs/`、`README.md`、`LICENSE`。`sidecar/` 源码与 `test/` 不入包，它们随仓库分发。
@@ -167,7 +168,7 @@ dsh plugin --profile <profile> add ./alfredhuang211-dsh-tailscale-0.1.3.tgz
 3. 打 tag 并推送，触发 CI 发布：
 
 ```sh
-git tag v0.1.3 && git push origin v0.1.3
+git tag v0.1.4 && git push origin v0.1.4
 ```
 
 `publish.yml` 从 tag 触发，走 npm OIDC trusted publishing（不读任何 `NPM_TOKEN`），发布前会校验 tag 与 `package.json` 版本一致，并重跑测试。
