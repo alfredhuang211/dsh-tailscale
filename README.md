@@ -74,7 +74,7 @@ dsh plugin --profile <profile> add github:alfredhuang211/dsh-tailscale
 
 装好重启后，进 **设置 → Tailscale** 粘贴 auth key（`tskey-auth-…`），节点会自动入网。
 
-> **DSH 版本要求：`>=0.2.3-alpha.2 <0.3.0`。** 更早的版本用的是 cordis `~4.1.0`，与插件的 peer 范围不兼容，装的时候会报 `ERESOLVE`。
+> **DSH 版本要求：`>=0.2.3-alpha.2`。** 更早的版本用的是 cordis `~4.1.0`，与插件的 peer 范围不兼容，装的时候会报 `ERESOLVE`。
 
 ### 预编译二进制
 
