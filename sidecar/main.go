@@ -127,8 +127,8 @@ func run(opts options) error {
 	defer stop()
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	stopControl := watchParentControl(cancel)
-	defer stopControl()
+	control := newNodeControl(ctx, cancel)
+	defer control.close()
 
 	creds, err := readCredentials(ctx, os.Stdin, 30*time.Second)
 	if ctx.Err() != nil {
@@ -170,6 +170,7 @@ func run(opts options) error {
 		if err != nil {
 			return event{}, fmt.Errorf("tsnet up: %w", err)
 		}
+		control.ready(srv, opts.listen)
 		fqdn := strings.TrimSuffix(status.Self.DNSName, ".")
 		if fqdn == "" {
 			return event{}, errors.New("tailnet did not assign a DNS name (is MagicDNS enabled?)")

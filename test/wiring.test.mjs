@@ -10,7 +10,7 @@
 import { test, after } from 'node:test'
 import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
-import { PassThrough } from 'node:stream'
+import { Duplex, PassThrough } from 'node:stream'
 
 import { mkdtempSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -72,6 +72,12 @@ function makeCtx(services, routes = []) {
       effects.push({ dispose, label })
       return dispose
     },
+    provide: (name, service) => {
+      ctx.__provided.set(name, service)
+      const dispose = () => ctx.__provided.delete(name)
+      effects.push({ dispose, label: `provide:${name}` })
+      return dispose
+    },
     inject: (deps, callback) => {
       injects.push({ deps, callback })
       return { then: () => {} }
@@ -79,6 +85,7 @@ function makeCtx(services, routes = []) {
     on: () => () => {}
   }
   // 让插件里 `ctx.inject` 的回调都跑一遍（依赖都存在时）
+  ctx.__provided = new Map()
   ctx.__providers = []
   ctx.__activate = () => {
     for (const { deps, callback } of injects) {
@@ -103,7 +110,7 @@ function makeCtx(services, routes = []) {
 }
 
 /** 记录 spawn 请求并伪造 sidecar 输出的假 subprocess */
-function makeSubprocess() {
+function makeSubprocess(controlFactory = () => new PassThrough()) {
   const spawned = []
   return {
     spawned,
@@ -119,7 +126,7 @@ function makeSubprocess() {
       const completion = deferred()
       const handle = {
         done: completion.promise,
-        control: new PassThrough(),
+        control: controlFactory(),
         terminate() {},
         waitForExit: async () => true,
         collected: { stdout: reader, stderr: reader },
@@ -188,6 +195,88 @@ test('apply 在缺失可选服务时也能装载并注册路由', async () => {
   assert.equal(routes[0].kind, 'prefix')
   const status = await plugin.status()
   assert.equal(status.enabled, true)
+  await ctx.__dispose()
+})
+
+test('mobile 服务随插件提供并在卸载后拒绝启动', async () => {
+  const ctx = makeCtx({})
+  apply(ctx, plain(), { helperPath: fakeHelper() })
+  const mobile = ctx.__provided.get('tailscaleMobile')
+  assert.ok(mobile)
+  assert.equal(mobile.status().phase, 'stopped')
+  assert.equal(typeof mobile.subscribe(() => {}), 'function')
+  await ctx.__dispose()
+  assert.equal(ctx.__provided.has('tailscaleMobile'), false)
+  await assert.rejects(mobile.start({}), /aborted/)
+})
+
+test('mobile 空闲 stop 不触碰旧版 helper；代理错误关闭桥控制并禁止重试', async () => {
+  if (process.platform === 'win32') return
+  const writes = []
+  const subprocess = makeSubprocess(() => new Duplex({
+    read() {},
+    write(chunk, _encoding, callback) { writes.push(JSON.parse(chunk.toString())); callback() }
+  }))
+  const ctx = makeCtx({ subprocess, credentials: makeCredentials() })
+  const plugin = apply(ctx, plain(), { helperPath: fakeHelper() })
+  ctx.__activate()
+  await until(() => subprocess.spawned.length === 1, 'sidecar 启动')
+  const handle = subprocess.spawned[0].handle
+  const mobile = ctx.__provided.get('tailscaleMobile')
+  await mobile.stop()
+  assert.equal(writes.length, 0)
+  handle.emit(JSON.stringify({ type: 'ready', ip4: '100.80.90.100', fqdn: 'dsh.example.ts.net' }))
+  await until(async () => (await plugin.status()).phase === 'running', 'sidecar ready')
+  const input = { expectedTailnetIp4: '100.80.90.100', port: 444, socketPath: '/tmp/gateway.sock', token: 'a'.repeat(64) }
+  const start = mobile.start(input)
+  await until(() => writes.length === 1, 'start 命令')
+  handle.control.push(JSON.stringify({ id: writes[0].id, ok: true }) + '\n')
+  await start
+  handle.emit(JSON.stringify({ type: 'error', message: 'proxy 502' }))
+  await until(() => mobile.status().phase === 'error', '代理错误关闭 mobile')
+  assert.equal(handle.control.destroyed, true)
+  handle.emit(JSON.stringify({ type: 'ready', ip4: '100.80.90.100', fqdn: 'dsh.example.ts.net' }))
+  await until(async () => (await plugin.status()).phase === 'running', 'sidecar 再次 ready')
+  await assert.rejects(mobile.start(input), /unavailable/)
+  assert.equal(writes.length, 1)
+  await mobile.stop()
+  assert.equal(mobile.status().phase, 'stopped')
+  await ctx.__dispose()
+})
+
+test('mobile 控制读取半关闭后 stop 必须确认 sidecar 退出', async () => {
+  if (process.platform === 'win32') return
+  const writes = []
+  const subprocess = makeSubprocess(() => new Duplex({
+    read() {}, write(chunk, _encoding, callback) { writes.push(JSON.parse(chunk.toString())); callback() }
+  }))
+  const ctx = makeCtx({ subprocess, credentials: makeCredentials() })
+  const plugin = apply(ctx, plain(), { helperPath: fakeHelper() })
+  ctx.__activate()
+  await until(() => subprocess.spawned.length === 1, 'sidecar 启动')
+  const handle = subprocess.spawned[0].handle
+  const mobile = ctx.__provided.get('tailscaleMobile')
+  handle.emit(JSON.stringify({ type: 'ready', ip4: '100.80.90.100' }))
+  await until(async () => (await plugin.status()).phase === 'running', 'sidecar ready')
+  const start = mobile.start({ expectedTailnetIp4: '100.80.90.100', port: 444, socketPath: '/tmp/gateway.sock', token: 'a'.repeat(64) })
+  await until(() => writes.length === 1, 'start 命令')
+  handle.control.push(JSON.stringify({ id: writes[0].id, ok: true }) + '\n')
+  await start
+  handle.control.push(null)
+  await until(() => mobile.status().phase === 'error', '半关闭触发失败')
+  assert.equal(handle.control.destroyed, true)
+  const gate = deferred()
+  const entered = deferred()
+  handle.waitForExit = () => { entered.resolve(); return gate.promise }
+  const stop = mobile.stop()
+  await entered.promise
+  let completed = false
+  stop.then(() => { completed = true })
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(completed, false)
+  gate.resolve(true)
+  await stop
+  assert.equal(mobile.status().phase, 'stopped')
   await ctx.__dispose()
 })
 

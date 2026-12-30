@@ -62,6 +62,10 @@ tsnet 是 Tailscale 官方的 userspace 实现：节点跑在插件自己的进�
 - **Host 半**（`lib/`）— 用 `ctx.subprocess` 托管 sidecar，从 `ctx.webServer.getOrigin()` 读出真实监听地址（Desktop 的端口是随机的，写死会错），把 tailnet 身份换成 owner Peer。
 - **Client 半**（`client.js`）— 设置 → Tailscale 面板：看状态、粘 auth key、改节点名与访问规则。
 
+### DSH Mobile 的 Tailscale 局域网
+
+兼容的 DSH Mobile 可在 macOS 上选择本插件的 tsnet 地址用于局域网配对，无需在电脑安装系统版 Tailscale。该入口默认关闭，使用独立端口透传至 Mobile 网关，保留 Mobile 的 TLS 和配对校验；手机仍需接入同一 tailnet。此能力不使用 Funnel，也不复用系统已安装的 Tailscale 客户端；Windows 暂不支持该桥接。重启或节点状态变化后需要重新启用，实际连通性取决于 tailnet 的访问规则。
+
 ## 安装
 
 ```sh
@@ -156,9 +160,9 @@ npm run release        # 产出发布包，并在临时目录里验证能装能�
 发布包就是 `npm pack` 的产物，可直接安装：
 
 ```sh
-npm install ./alfredhuang211-dsh-tailscale-0.1.4.tgz
+npm install ./alfredhuang211-dsh-tailscale-0.1.5.tgz
 # 或装进某个 profile：
-dsh plugin --profile <profile> add ./alfredhuang211-dsh-tailscale-0.1.4.tgz
+dsh plugin --profile <profile> add ./alfredhuang211-dsh-tailscale-0.1.5.tgz
 ```
 
 包内含 `lib/`、`bin/`（三个平台二进制）、`client.js`、`cordis.patch.yml`、`locale/`、`icon.svg`、`docs/`、`README.md`、`LICENSE`。`sidecar/` 源码与 `test/` 不入包，它们随仓库分发。
@@ -168,7 +172,7 @@ dsh plugin --profile <profile> add ./alfredhuang211-dsh-tailscale-0.1.4.tgz
 3. 打 tag 并推送，触发 CI 发布：
 
 ```sh
-git tag v0.1.4 && git push origin v0.1.4
+git tag v0.1.5 && git push origin v0.1.5
 ```
 
 `publish.yml` 从 tag 触发，走 npm OIDC trusted publishing（不读任何 `NPM_TOKEN`），发布前会校验 tag 与 `package.json` 版本一致，并重跑测试。
