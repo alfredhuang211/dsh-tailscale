@@ -154,15 +154,17 @@ npm run build:sidecar  # 重新编译全部平台 sidecar
 npm run release        # 产出发布包，并在临时目录里验证能装能跑
 ```
 
+当前 sidecar 使用 Go 1.27.4 构建，内嵌 `tailscale.com v1.106.8`（含 `tailscale.com/tsnet`）。
+
 <details>
 <summary><b>发布流程</b></summary>
 
 发布包就是 `npm pack` 的产物，可直接安装：
 
 ```sh
-npm install ./alfredhuang211-dsh-tailscale-0.1.5.tgz
+npm install ./alfredhuang211-dsh-tailscale-0.1.6.tgz
 # 或装进某个 profile：
-dsh plugin --profile <profile> add ./alfredhuang211-dsh-tailscale-0.1.5.tgz
+dsh plugin --profile <profile> add ./alfredhuang211-dsh-tailscale-0.1.6.tgz
 ```
 
 包内含 `lib/`、`bin/`（三个平台二进制）、`client.js`、`cordis.patch.yml`、`locale/`、`icon.svg`、`docs/`、`README.md`、`LICENSE`。`sidecar/` 源码与 `test/` 不入包，它们随仓库分发。
@@ -172,7 +174,7 @@ dsh plugin --profile <profile> add ./alfredhuang211-dsh-tailscale-0.1.5.tgz
 3. 打 tag 并推送，触发 CI 发布：
 
 ```sh
-git tag v0.1.5 && git push origin v0.1.5
+git tag v0.1.6 && git push origin v0.1.6
 ```
 
 `publish.yml` 从 tag 触发，走 npm OIDC trusted publishing（不读任何 `NPM_TOKEN`），发布前会校验 tag 与 `package.json` 版本一致，并重跑测试。
